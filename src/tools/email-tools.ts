@@ -95,17 +95,17 @@ export function registerEmailTools(server: McpServer): void {
         const limitNum = limit ?? 20;
         const unreadOnly = unread_only ?? false;
 
-        const messages = await withImap(account, async (client) => {
+        const result = await withImap(account, async (client) => {
           const mailbox = await client.mailboxOpen(folderPath);
-          if (mailbox.exists === 0) return [];
+          if (mailbox.exists === 0) return { messages: [], total: 0 };
 
           let seqRange: string;
+          let totalUnread: number | undefined;
           if (unreadOnly) {
-            // Search for unseen messages first
             const rawUids = await client.search({ seen: false }, { uid: true });
             const uids = Array.isArray(rawUids) ? (rawUids as number[]) : [];
-            if (uids.length === 0) return [];
-            // Take last N UIDs (most recent)
+            if (uids.length === 0) return { messages: [], total: 0 };
+            totalUnread = uids.length;
             const recent = uids.slice(-limitNum);
             seqRange = recent.join(',');
           } else {
@@ -113,13 +113,13 @@ export function registerEmailTools(server: McpServer): void {
             seqRange = `${start}:*`;
           }
 
-          const fetchOpts = unreadOnly
-            ? { uid: true, envelope: true, flags: true, size: true, internalDate: true }
-            : { uid: true, envelope: true, flags: true, size: true, internalDate: true };
-
           const msgs: object[] = [];
           const fetchOptions = unreadOnly ? { uid: true } : {};
-          for await (const msg of client.fetch(seqRange, fetchOpts, fetchOptions)) {
+          for await (const msg of client.fetch(
+            seqRange,
+            { uid: true, envelope: true, flags: true, size: true, internalDate: true },
+            fetchOptions
+          )) {
             const env = msg.envelope;
             msgs.push({
               uid: msg.uid,
@@ -133,16 +133,18 @@ export function registerEmailTools(server: McpServer): void {
             });
           }
 
-          // Newest first
-          return msgs.reverse();
+          return { messages: msgs.reverse(), total: totalUnread };
         });
 
-        if (messages.length === 0) {
+        if (result.messages.length === 0) {
           return {
             content: [{ type: 'text' as const, text: `No messages found in ${folderPath}.` }],
           };
         }
-        return { content: [{ type: 'text' as const, text: JSON.stringify(messages, null, 2) }] };
+        const output = result.total !== undefined
+          ? { total_unread: result.total, returned: result.messages.length, messages: result.messages }
+          : result.messages;
+        return { content: [{ type: 'text' as const, text: JSON.stringify(output, null, 2) }] };
       } catch (err) {
         return { content: [{ type: 'text' as const, text: `Error: ${formatError(err)}` }], isError: true };
       }
@@ -212,35 +214,46 @@ export function registerEmailTools(server: McpServer): void {
     'imap_search_messages',
     {
       title: 'Search IMAP Messages',
-      description: 'Search for messages matching a keyword. Searches subject and body text.',
+      description: 'Search for messages matching a keyword. Searches subject and body text. Use offset to paginate through results (newest first).',
       inputSchema: {
         account: accountParam,
         query: z.string().describe('Search keyword or phrase'),
         folder: z.string().optional().default('INBOX').describe('Folder to search (default: INBOX)'),
-        limit: z
+        count: z
           .number()
           .int()
           .min(1)
-          .max(50)
+          .max(500)
           .optional()
           .default(20)
-          .describe('Max results to return (default 20)'),
+          .describe('Number of results to return (default 20, max 500)'),
+        offset: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .default(0)
+          .describe('Number of results to skip from the most recent (default 0). Use for pagination.'),
       },
     },
-    async ({ account: acctId, query, folder, limit }) => {
+    async ({ account: acctId, query, folder, count, offset }) => {
       try {
         const account = getAccount(acctId);
         const folderPath = folder ?? 'INBOX';
-        const limitNum = limit ?? 20;
+        const limitNum = count ?? 20;
+        const offsetNum = offset ?? 0;
 
         const messages = await withImap(account, async (client) => {
           await client.mailboxOpen(folderPath);
           const rawUids = await client.search({ text: query }, { uid: true });
           const uids = Array.isArray(rawUids) ? (rawUids as number[]) : [];
-          if (uids.length === 0) return [];
+          if (uids.length === 0) return { msgs: [], total: 0 };
 
-          // Take most recent results
-          const recent = uids.slice(-limitNum);
+          // Paginate: newest first, apply offset then count
+          const end = uids.length - offsetNum;
+          const start = Math.max(0, end - limitNum);
+          const recent = uids.slice(start, end > 0 ? end : 0);
+          if (recent.length === 0) return { msgs: [], total: uids.length };
           const uidRange = recent.join(',');
 
           const msgs: object[] = [];
@@ -262,15 +275,17 @@ export function registerEmailTools(server: McpServer): void {
             });
           }
 
-          return msgs.reverse();
+          return { msgs: msgs.reverse(), total: uids.length };
         });
 
-        if (messages.length === 0) {
+        if (!messages || messages.msgs.length === 0) {
           return {
             content: [{ type: 'text' as const, text: `No messages found matching "${query}" in ${folderPath}.` }],
           };
         }
-        return { content: [{ type: 'text' as const, text: JSON.stringify(messages, null, 2) }] };
+        const { msgs, total } = messages;
+        const result = { total, offset: offsetNum, count: msgs.length, messages: msgs };
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }] };
       } catch (err) {
         return { content: [{ type: 'text' as const, text: `Error: ${formatError(err)}` }], isError: true };
       }
@@ -310,6 +325,94 @@ export function registerEmailTools(server: McpServer): void {
             {
               type: 'text' as const,
               text: `Message UID ${uid} marked as ${markRead ? 'read' : 'unread'}.`,
+            },
+          ],
+        };
+      } catch (err) {
+        return { content: [{ type: 'text' as const, text: `Error: ${formatError(err)}` }], isError: true };
+      }
+    }
+  );
+
+  // ─── Mark Read Bulk ───────────────────────────────────────────────────────
+  server.registerTool(
+    'imap_mark_read_bulk',
+    {
+      title: 'Mark Messages Read/Unread (Bulk)',
+      description: 'Mark multiple messages as read or unread in a single operation.',
+      inputSchema: {
+        account: accountParam,
+        folder: z.string().optional().default('INBOX').describe('Folder containing the messages'),
+        uids: z.array(z.number().int().positive()).min(1).describe('Array of message UIDs'),
+        read: z.boolean().optional().default(true).describe('true = mark read, false = mark unread'),
+      },
+    },
+    async ({ account: acctId, folder, uids, read }) => {
+      try {
+        const account = getAccount(acctId);
+        const folderPath = folder ?? 'INBOX';
+        const markRead = read ?? true;
+        const uidRange = uids.join(',');
+
+        await withImap(account, async (client) => {
+          await client.mailboxOpen(folderPath, { readOnly: false });
+          if (markRead) {
+            await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true });
+          } else {
+            await client.messageFlagsRemove(uidRange, ['\\Seen'], { uid: true });
+          }
+        });
+
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `${uids.length} messages marked as ${markRead ? 'read' : 'unread'}.`,
+            },
+          ],
+        };
+      } catch (err) {
+        return { content: [{ type: 'text' as const, text: `Error: ${formatError(err)}` }], isError: true };
+      }
+    }
+  );
+
+  // ─── Delete Messages Bulk ─────────────────────────────────────────────────
+  server.registerTool(
+    'imap_delete_messages',
+    {
+      title: 'Delete IMAP Messages (Bulk)',
+      description: 'Delete multiple messages by UID in a single operation.',
+      inputSchema: {
+        account: accountParam,
+        folder: z.string().optional().default('INBOX').describe('Folder containing the messages'),
+        uids: z.array(z.number().int().positive()).min(1).describe('Array of message UIDs'),
+        trash_folder: z
+          .string()
+          .optional()
+          .describe('Trash folder path (e.g. "Trash" or "[Gmail]/Trash"). If omitted, expunges immediately.'),
+      },
+    },
+    async ({ account: acctId, folder, uids, trash_folder }) => {
+      try {
+        const account = getAccount(acctId);
+        const folderPath = folder ?? 'INBOX';
+        const uidRange = uids.join(',');
+
+        await withImap(account, async (client) => {
+          await client.mailboxOpen(folderPath, { readOnly: false });
+          if (trash_folder) {
+            await client.messageMove(uidRange, trash_folder, { uid: true });
+          } else {
+            await client.messageDelete(uidRange, { uid: true });
+          }
+        });
+
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `${uids.length} messages deleted${trash_folder ? ` (moved to ${trash_folder})` : ''}.`,
             },
           ],
         };
