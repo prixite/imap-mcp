@@ -1,0 +1,48 @@
+{
+  "accounts": [
+    {
+      "name": "Work",
+      "email": "you@yourcompany.com",
+      "imap": {
+        "host": "imap.yourcompany.com",
+        "port": 993,
+        "secure": true,
+        "auth": {
+          "user": "you@yourcompany.com",
+          "pass": "your-app-password"
+        }
+      },
+      "smtp": {
+        "host": "smtp.yourcompany.com",
+        "port": 587,
+        "secure": false,
+        "auth": {
+          "user": "you@yourcompany.com",
+          "pass": "your-app-password"
+        }
+      }
+    },
+    {
+      "name": "Personal",
+      "email": "you@gmail.com",
+      "imap": {
+        "host": "imap.gmail.com",
+        "port": 993,
+        "secure": true,
+        "auth": {
+          "user": "you@gmail.com",
+          "pass": "your-16-char-app-password"
+        }
+      },
+      "smtp": {
+        "host": "smtp.gmail.com",
+        "port": 587,
+        "secure": false,
+        "auth": {
+          "user": "you@gmail.com",
+          "pass": "your-16-char-app-password"
+        }
+      }
+    }
+  ]
+}
