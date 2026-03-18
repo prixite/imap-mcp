@@ -8,15 +8,17 @@ An MCP (Model Context Protocol) server for IMAP/SMTP email. Lets AI agents like 
 |---|---|
 | `imap_list_accounts` | List all configured accounts |
 | `imap_list_folders` | List all IMAP folders/mailboxes |
-| `imap_list_messages` | List recent messages in a folder |
+| `imap_list_messages` | List recent messages in a folder; returns `total_unread` count when `unread_only=true` |
 | `imap_read_message` | Read the full body of a message by UID |
-| `imap_search_messages` | Search messages by keyword |
+| `imap_search_messages` | Search messages by keyword with pagination (`count` up to 500, `offset`) |
 | `imap_send_email` | Send a new email via SMTP |
 | `imap_reply` | Reply to a message (preserves threading headers) |
 | `imap_forward` | Forward a message to new recipients |
-| `imap_mark_read` | Mark a message as read or unread |
+| `imap_mark_read` | Mark a single message as read or unread |
+| `imap_mark_read_bulk` | Mark multiple messages as read or unread in one operation |
 | `imap_move_message` | Move a message to another folder |
-| `imap_delete_message` | Delete or trash a message |
+| `imap_delete_message` | Delete or trash a single message |
+| `imap_delete_messages` | Delete or trash multiple messages in one operation |
 
 ## Setup
 
